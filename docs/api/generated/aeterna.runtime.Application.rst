@@ -18,6 +18,7 @@
       ~Application.start
       ~Application.stop
       ~Application.wait
+      ~Application.wait_for_cleanup
    
    
 

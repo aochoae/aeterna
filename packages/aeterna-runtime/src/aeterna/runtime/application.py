@@ -324,6 +324,9 @@ class Application:
         self._stop_lock = asyncio.Lock()
         self._stop_complete = asyncio.Event()
         self._start_task: asyncio.Task[Any] | None = None
+        self._cleanup_operation: asyncio.Task[None] | None = None
+        self._cleanup_observed = False
+        self._cleanup_component = "aeterna.runtime.Application"
 
     @property
     def state(self) -> ApplicationState:
@@ -342,6 +345,16 @@ class Application:
         :rtype: float
         """
         return self._shutdown_timeout
+
+    async def wait_for_cleanup(self) -> None:
+        """Wait for a shutdown cleanup operation that exceeded its initial deadline.
+
+        A shutdown timeout does not cancel cleanup.  The one tracked operation keeps
+        hooks, hosted tasks, scopes, and provider-owned resources in their defined
+        order.  Call this method when an embedding host needs its eventual outcome.
+        """
+        if self._cleanup_operation is not None:
+            await asyncio.shield(self._cleanup_operation)
 
     async def start(self) -> None:
         """Start hooks and hosted services, then schedule hosted service tasks.
@@ -448,9 +461,11 @@ class Application:
     async def _stop_core(self) -> None:
         """Perform the application shutdown state transition and cleanup."""
         if self._stop_complete.is_set():
+            await self.wait_for_cleanup()
             return
         async with self._stop_lock:
             if self._stop_complete.is_set():
+                await self.wait_for_cleanup()
                 return
             if self.state is ApplicationState.CREATED:
                 raise InvalidStateError("Cannot stop an application that has not started")
@@ -465,11 +480,8 @@ class Application:
             if not was_failed:
                 self.context._set_state(ApplicationState.STOPPING)
             self.context.cancellation.cancel()
-            errors = await self._shutdown_started_components(deadline)
-            provider_error = await self._close_service_provider(deadline)
-            if provider_error is not None:
-                errors.append(provider_error)
-            self._complete_stop(was_failed, errors)
+            cleanup_error = await self._await_cleanup_until(deadline)
+            self._complete_stop(was_failed, [cleanup_error] if cleanup_error is not None else [])
 
     async def _supervise(self, main: Awaitable[T] | None) -> T | None:
         """Monitor main work, hosted services, and cancellation together."""
@@ -498,10 +510,13 @@ class Application:
             started_at = time.perf_counter()
             await _invoke(hook.start, self.context)
             self._started_hooks.append(hook)
-            _logger.info(
-                "Started lifecycle hook %s in %.3fs",
-                _describe(hook.start),
-                time.perf_counter() - started_at,
+            _log_lifecycle_event(
+                logging.INFO,
+                "aeterna.runtime.lifecycle",
+                _component_id(hook.start),
+                "start",
+                "completed",
+                elapsed=time.perf_counter() - started_at,
             )
 
     async def _start_services(self) -> None:
@@ -511,10 +526,13 @@ class Application:
             started_at = time.perf_counter()
             await service.start(self.context)  # type: ignore[attr-defined]
             self._started_services.append(service)  # type: ignore[arg-type]
-            _logger.info(
-                "Started hosted service %s in %.3fs",
-                type(service).__qualname__,
-                time.perf_counter() - started_at,
+            _log_lifecycle_event(
+                logging.INFO,
+                "aeterna.runtime.lifecycle",
+                _component_id(service),
+                "start",
+                "completed",
+                elapsed=time.perf_counter() - started_at,
             )
 
     def _schedule_hosted_services(self) -> None:
@@ -590,24 +608,47 @@ class Application:
         task.cancel()
         if await _wait_until(task, deadline):
             return
-        _observe_task(task)
+        _observe_task(task, component="aeterna.runtime.Application", phase="startup")
 
-    async def _shutdown_started_components(self, deadline: float) -> list[Exception]:
-        """Stop started components within the configured graceful-shutdown deadline."""
-        errors: list[Exception] = []
-        cleanup = asyncio.create_task(self._cleanup_started())
-        if not await _wait_until(cleanup, deadline):
-            _observe_task(cleanup)
-            errors.append(self._shutdown_timeout_error("while stopping started components"))
-            return errors
-        cleanup_error = cleanup.result()
-        if cleanup_error is not None:
-            errors.append(cleanup_error)
-        waiting = asyncio.create_task(self._await_hosted_tasks())
-        if not await _wait_until(waiting, deadline):
-            _observe_task(waiting)
-            errors.append(await self._cancel_stalled_tasks())
-        return errors
+    def _cleanup_task(self) -> asyncio.Task[None]:
+        """Return the single ordered cleanup operation for this application."""
+        if self._cleanup_operation is None:
+            self._cleanup_operation = asyncio.create_task(self._run_cleanup())
+        return self._cleanup_operation
+
+    async def _await_cleanup_until(self, deadline: float) -> Exception | None:
+        """Wait until the shutdown deadline without cancelling ordered cleanup."""
+        task = self._cleanup_task()
+        remaining = _remaining(deadline)
+        done, _ = await asyncio.wait({task}, timeout=remaining)
+        if task not in done:
+            self._observe_cleanup_task()
+            _log_lifecycle_event(
+                logging.WARNING,
+                "aeterna.runtime.cleanup.timeout",
+                self._cleanup_component,
+                "shutdown",
+                "pending",
+            )
+            return self._shutdown_timeout_error(
+                f"while cleanup continues for {self._cleanup_component}"
+            )
+        try:
+            task.result()
+        except Exception as error:
+            return error
+        return None
+
+    def _observe_cleanup_task(self) -> None:
+        """Report the eventual outcome of a timed-out cleanup exactly once."""
+        if self._cleanup_observed:
+            return
+        self._cleanup_observed = True
+        _observe_task(
+            self._cleanup_task(),
+            component="aeterna.runtime.Application",
+            phase="shutdown",
+        )
 
     async def _await_hosted_tasks(self) -> None:
         """Wait for hosted service tasks without cancelling them."""
@@ -618,34 +659,32 @@ class Application:
         await asyncio.wait(self._tasks)
         await asyncio.gather(*self._tasks, return_exceptions=True)
 
-    async def _cancel_stalled_tasks(self) -> ShutdownTimeoutError:
-        """Cancel timed-out hosted tasks and return an actionable timeout error."""
-        stalled = sorted(
-            type(service).__qualname__ for task, service in self._tasks.items() if not task.done()
-        )
-        _logger.warning(
-            "Shutdown exceeded %gs; cancelling hosted services still running: %s",
-            self._shutdown_timeout,
-            ", ".join(stalled) or "none",
-        )
-        for task in self._tasks:
-            task.cancel()
-        detail = f" while waiting for {', '.join(stalled)}" if stalled else ""
-        return ShutdownTimeoutError(f"Shutdown exceeded {self._shutdown_timeout:g} seconds{detail}")
+    async def _run_cleanup(self) -> None:
+        """Close application components in one non-racing operation.
 
-    async def _close_service_provider(self, deadline: float) -> Exception | None:
-        """Close the service provider and return a failure without interrupting cleanup."""
-        remaining = _remaining(deadline)
-        if remaining <= 0:
-            return self._shutdown_timeout_error("while closing the service provider")
+        The operation deliberately has no deadline of its own.  The caller receives
+        a timeout while this task remains observable, and provider cleanup begins only
+        after lifecycle callbacks and hosted tasks have actually completed.
+        """
+        errors: list[Exception] = []
+        cleanup_error = await self._cleanup_started()
+        if cleanup_error is not None:
+            errors.append(cleanup_error)
+        running_services = sorted(
+            _component_id(service) for task, service in self._tasks.items() if not task.done()
+        )
+        self._cleanup_component = ", ".join(running_services) or "aeterna.runtime.hosted-tasks"
+        await self._await_hosted_tasks()
         try:
-            await self.context.services.close(timeout=remaining)
-        except TimeoutError:
-            return self._shutdown_timeout_error("while closing the service provider")
+            self._cleanup_component = "aeterna.di.ServiceProvider"
+            await self.context.services.close()
         except Exception as error:
             self._log_exception("Failed to close service provider", error)
-            return error
-        return None
+            errors.append(error)
+        if len(errors) == 1:
+            raise errors[0]
+        if errors:
+            raise ExceptionGroup("Application cleanup failed", errors)
 
     def _complete_stop(self, was_failed: bool, errors: list[Exception]) -> None:
         """Record the terminal state and surface accumulated shutdown failures."""
@@ -669,13 +708,7 @@ class Application:
 
     async def _cleanup_after_start_failure(self, deadline: float) -> Exception | None:
         """Clean partially started components and close their service provider."""
-        errors = await self._shutdown_started_components(deadline)
-        provider_error = await self._close_service_provider(deadline)
-        if provider_error is not None:
-            errors.append(provider_error)
-        if errors:
-            return ExceptionGroup("Application startup cleanup failed", errors)
-        return None
+        return await self._await_cleanup_until(deadline)
 
     async def _cleanup_started(self) -> Exception | None:
         """Stop started services and hooks in reverse order, preserving cleanup failures.
@@ -685,7 +718,8 @@ class Application:
         """
         errors: list[Exception] = []
         for service in reversed(self._started_services):
-            name = type(service).__qualname__
+            name = _component_id(service)
+            self._cleanup_component = name
             stopped_at = time.perf_counter()
             try:
                 await service.stop(self.context)
@@ -699,12 +733,18 @@ class Application:
                 self._log_exception(f"Hosted service {name} failed to stop", error)
                 errors.append(error)
             else:
-                _logger.info(
-                    "Stopped hosted service %s in %.3fs", name, time.perf_counter() - stopped_at
+                _log_lifecycle_event(
+                    logging.INFO,
+                    "aeterna.runtime.lifecycle",
+                    name,
+                    "stop",
+                    "completed",
+                    elapsed=time.perf_counter() - stopped_at,
                 )
         self._started_services.clear()
         for hook in reversed(self._started_hooks):
-            name = _describe(hook.stop)
+            name = _component_id(hook.stop)
+            self._cleanup_component = name
             stopped_at = time.perf_counter()
             try:
                 await _invoke(hook.stop, self.context)
@@ -718,8 +758,13 @@ class Application:
                 self._log_exception(f"Lifecycle hook {name} failed to stop", error)
                 errors.append(error)
             else:
-                _logger.info(
-                    "Stopped lifecycle hook %s in %.3fs", name, time.perf_counter() - stopped_at
+                _log_lifecycle_event(
+                    logging.INFO,
+                    "aeterna.runtime.lifecycle",
+                    name,
+                    "stop",
+                    "completed",
+                    elapsed=time.perf_counter() - stopped_at,
                 )
         self._started_hooks.clear()
         if errors:
@@ -750,6 +795,43 @@ def _describe(callback: LifecycleCallback) -> str:
     return getattr(callback, "__qualname__", None) or repr(callback)
 
 
+def _component_id(component: object) -> str:
+    """Return a stable module-qualified identifier for a callback or service."""
+    target = component if inspect.isroutine(component) else type(component)
+    module = getattr(target, "__module__", type(target).__module__)
+    qualname = getattr(target, "__qualname__", type(target).__qualname__)
+    return f"{module}.{qualname}"
+
+
+def _log_lifecycle_event(
+    level: int,
+    event: str,
+    component: str,
+    phase: str,
+    outcome: str,
+    *,
+    elapsed: float | None = None,
+) -> None:
+    """Emit a safe structured lifecycle event without exception details."""
+    extra: dict[str, object] = {
+        "event": event,
+        "component": component,
+        "phase": phase,
+        "outcome": outcome,
+    }
+    if elapsed is not None:
+        extra["elapsed_seconds"] = elapsed
+    _logger.log(
+        level,
+        "event=%s component=%s phase=%s outcome=%s",
+        event,
+        component,
+        phase,
+        outcome,
+        extra=extra,
+    )
+
+
 async def _invoke(callback: LifecycleCallback, context: ApplicationContext) -> None:
     """Invoke a lifecycle callback and await it when necessary.
 
@@ -769,7 +851,7 @@ async def _cancel_main_task(main_task: asyncio.Task[Any] | None) -> None:
         return
     if not main_task.done():
         main_task.cancel()
-        _observe_task(main_task)
+        _observe_task(main_task, component="aeterna.runtime.Application.main", phase="execution")
 
 
 async def _finish_supervision(
@@ -781,7 +863,7 @@ async def _finish_supervision(
     await asyncio.gather(cancellation_wait, return_exceptions=True)
     if main_task is not None and not main_task.done():
         main_task.cancel()
-        _observe_task(main_task)
+        _observe_task(main_task, component="aeterna.runtime.Application.main", phase="execution")
 
 
 def _remaining(deadline: float) -> float:
@@ -802,19 +884,51 @@ async def _wait_until(task: asyncio.Task[Any], deadline: float) -> bool:
     return False
 
 
-def _observe_task(task: asyncio.Task[Any]) -> None:
+def _observe_task(
+    task: asyncio.Task[Any],
+    *,
+    component: str = "aeterna.runtime.Application",
+    phase: str = "shutdown",
+) -> None:
     """Consume and safely report a detached task outcome after a shutdown timeout."""
 
     def observe(completed: asyncio.Task[Any]) -> None:
         try:
             outcome = completed.result()
         except asyncio.CancelledError:
+            _log_lifecycle_event(
+                logging.INFO,
+                "aeterna.runtime.cleanup.detached",
+                component,
+                phase,
+                "cancelled",
+            )
             return
         except Exception:
-            _logger.error("Detached runtime task failed after its shutdown deadline")
+            _log_lifecycle_event(
+                logging.ERROR,
+                "aeterna.runtime.cleanup.detached",
+                component,
+                phase,
+                "failed",
+            )
             return
         if isinstance(outcome, Exception):
-            _logger.error("Detached runtime cleanup failed after its shutdown deadline")
+            _log_lifecycle_event(
+                logging.ERROR,
+                "aeterna.runtime.cleanup.detached",
+                component,
+                phase,
+                "failed",
+            )
+            return
+        _log_lifecycle_event(
+            logging.INFO,
+            "aeterna.runtime.cleanup.detached",
+            component,
+            phase,
+            "completed",
+        )
 
     task.add_done_callback(observe)
 

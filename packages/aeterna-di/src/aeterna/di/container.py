@@ -338,6 +338,9 @@ class ServiceProvider(_ResolverBase):
         self._descriptors = MappingProxyType(dict(descriptors))
         self._singletons: dict[type[object], object] = {}
         self._locks: dict[type[object], asyncio.Lock] = {}
+        # The provider owns every scope it creates.  This makes provider shutdown a
+        # safe root boundary: scoped resources close before root-owned singletons.
+        self._scopes: set[ServiceScope] = set()
         self._owned: list[Callable[[], Awaitable[None] | None]] = []
         self._close_lock = asyncio.Lock()
         self._close_operation: asyncio.Task[None] | None = None
@@ -362,7 +365,13 @@ class ServiceProvider(_ResolverBase):
         :rtype: ServiceScope
         """
         self._ensure_open()
-        return ServiceScope(self)
+        scope = ServiceScope(self)
+        self._scopes.add(scope)
+        return scope
+
+    def _unregister_scope(self, scope: ServiceScope) -> None:
+        """Remove a closed scope from the provider's ownership registry."""
+        self._scopes.discard(scope)
 
     async def close(self, *, timeout: float | None = None) -> None:  # noqa: ASYNC109
         """Close owned singleton resources in reverse acquisition order.
@@ -417,9 +426,25 @@ class ServiceProvider(_ResolverBase):
                 return
             self._closing = True
             await self._resolutions_drained.wait()
+            errors: list[Exception] = []
             try:
-                await _close_all(self._owned)
+                # Scopes may use singleton dependencies.  Close every scope before
+                # releasing the root cache so a live request cannot observe a closed
+                # singleton while it still owns scoped resources.
+                try:
+                    await _close_scopes(tuple(self._scopes))
+                except Exception as error:
+                    errors.append(error)
+                try:
+                    await _close_all(self._owned)
+                except Exception as error:
+                    errors.append(error)
+                if len(errors) == 1:
+                    raise errors[0]
+                if errors:
+                    raise ExceptionGroup("ServiceProvider cleanup failed", errors)
             finally:
+                self._scopes.clear()
                 self._owned.clear()
                 self._singletons.clear()
                 self._locks.clear()
@@ -761,6 +786,7 @@ class ServiceScope(_ResolverBase):
             try:
                 await _close_all(self._owned)
             finally:
+                self._root._unregister_scope(self)
                 self._owned.clear()
                 self._scoped.clear()
                 self._locks.clear()
@@ -1038,6 +1064,22 @@ async def _close_all(callbacks: Sequence[Callable[[], Awaitable[None] | None]]) 
             errors.append(error)
     if errors:
         raise ExceptionGroup("One or more services failed to close", errors)
+
+
+async def _close_scopes(scopes: Sequence[ServiceScope]) -> None:
+    """Close provider-owned scopes before root-owned resources.
+
+    Closing every scope is attempted even when another scope fails, preserving the
+    same aggregate-error behavior used for owned resources.
+    """
+    errors: list[Exception] = []
+    for scope in scopes:
+        try:
+            await scope.close()
+        except Exception as error:
+            errors.append(error)
+    if errors:
+        raise ExceptionGroup("One or more service scopes failed to close", errors)
 
 
 async def _finish_uninterrupted(awaitable: Awaitable[None]) -> bool:

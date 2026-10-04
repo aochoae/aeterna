@@ -1019,3 +1019,93 @@ async def test_close_rejects_non_finite_or_non_positive_timeout() -> None:
             await scope.close(timeout=timeout)
     await scope.close()
     await provider.close()
+
+
+@pytest.mark.asyncio
+async def test_provider_close_drains_live_scope_before_closing_singletons() -> None:
+    activated = asyncio.Event()
+    release = asyncio.Event()
+    events: list[str] = []
+
+    class SingletonResource:
+        async def aclose(self) -> None:
+            events.append("singleton")
+
+    class ScopedResource:
+        async def aclose(self) -> None:
+            events.append("scoped")
+
+    async def create_scoped(_: object) -> ScopedResource:
+        activated.set()
+        await release.wait()
+        return ScopedResource()
+
+    provider = (
+        ServiceCollection()
+        .add_factory(
+            SingletonResource,
+            lambda _: SingletonResource(),
+            lifetime=ServiceLifetime.SINGLETON,
+            owns_instance=True,
+        )
+        .add_factory(
+            ScopedResource,
+            create_scoped,
+            lifetime=ServiceLifetime.SCOPED,
+            owns_instance=True,
+        )
+        .build_provider()
+    )
+    await provider.get(SingletonResource)
+    scope = provider.create_scope()
+    resolving = asyncio.create_task(scope.get(ScopedResource))
+    await activated.wait()
+    closing = asyncio.create_task(provider.close())
+    await asyncio.sleep(0)
+    assert events == []
+
+    release.set()
+    await resolving
+    await closing
+
+    assert events == ["scoped", "singleton"]
+    with pytest.raises(ScopeClosedError):
+        await scope.get(ScopedResource)
+
+
+@pytest.mark.asyncio
+async def test_provider_close_continues_after_a_scope_cleanup_failure() -> None:
+    events: list[str] = []
+
+    class SingletonResource:
+        async def aclose(self) -> None:
+            events.append("singleton")
+
+    class FailingScopedResource:
+        async def aclose(self) -> None:
+            events.append("failing-scope")
+            raise RuntimeError("scope cleanup failed")
+
+    provider = (
+        ServiceCollection()
+        .add_factory(
+            SingletonResource,
+            lambda _: SingletonResource(),
+            lifetime=ServiceLifetime.SINGLETON,
+            owns_instance=True,
+        )
+        .add_factory(
+            FailingScopedResource,
+            lambda _: FailingScopedResource(),
+            lifetime=ServiceLifetime.SCOPED,
+            owns_instance=True,
+        )
+        .build_provider()
+    )
+    await provider.get(SingletonResource)
+    scope = provider.create_scope()
+    await scope.get(FailingScopedResource)
+
+    with pytest.raises(ExceptionGroup, match="service scopes failed"):
+        await provider.close()
+    assert events == ["failing-scope", "singleton"]

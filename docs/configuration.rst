@@ -125,7 +125,9 @@ data.
 Reading and binding
 -------------------
 
-Use colon-delimited paths with ``get``, ``require``, and ``contains``. Use
+Use colon-delimited paths with ``get``, ``require``, and ``contains``. ``:`` is
+reserved as a path separator, so provider mapping keys must not contain it.
+This keeps every stored key addressable and provenance paths unambiguous. Use
 ``section`` to create a view rooted at a mapping, and ``source`` to inspect
 provenance. ``source`` returns ``None`` when the requested path does not
 exist. ``as_mapping`` returns an immutable mapping; lists and tuples are

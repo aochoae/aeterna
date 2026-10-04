@@ -102,11 +102,13 @@ The owner follows the lifetime: owned singletons belong to the provider, and
 owned scoped services belong to the scope that resolved them.
 
 Closing a provider or scope stops new resolutions, waits for resolutions already
-in progress, then closes owned resources. Closed boundaries release their
-instance caches and cleanup callbacks. Cancellation of the task awaiting
-``close()`` is reported only after cleanup completes. A caller that needs a
-bounded wait can pass ``timeout=`` to ``close()``; a timeout does not abandon
-the one tracked cleanup operation, so a later close can await its completion.
+in progress, then closes owned resources. A provider owns every scope it
+created: provider shutdown first closes and drains its live scopes, then closes
+provider-owned singletons. Closed boundaries release their instance caches and
+cleanup callbacks. Cancellation of the task awaiting ``close()`` is reported
+only after cleanup completes. A caller that needs a bounded wait can pass
+``timeout=`` to ``close()``; a timeout does not abandon the one tracked cleanup
+operation, so a later close can await its completion.
 
 If a resource itself raises ``asyncio.CancelledError`` while closing, Aeterna
 continues cleanup and reports ``ServiceCancellationError`` inside an
@@ -131,8 +133,10 @@ build-time validation that constructor graphs receive:
    services.add_factory(Handler, make_handler, dependencies=(Clock,))
 
 Declared dependencies are validated, not injected — the factory still resolves
-them through the resolver it is handed. Omitting them is supported and defers
-missing-registration failures to the first resolution. The resolver is valid
+them through the resolver it is handed. Declare every production factory
+dependency so missing registrations, cycles, and singleton-to-scoped captures
+fail during application build. Omitting declarations is supported for dynamic
+factories and defers those failures to the first resolution. The resolver is valid
 only for the activation that received it; retaining it and resolving after the
 factory returns raises ``ScopeClosedError``. This prevents factories from
 starting new work after their provider or scope has begun closing. A child task

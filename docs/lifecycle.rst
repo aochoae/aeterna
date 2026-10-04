@@ -50,7 +50,8 @@ service ``run`` methods are scheduled after startup.
 
 Shutdown requests cancellation, stops hosted services in reverse start order,
 runs lifecycle hook stop callbacks in reverse registration order, waits for
-running tasks, and closes the service provider. ``stop`` is idempotent.
+running tasks, and closes the service provider. The provider closes its live
+scopes before provider-owned singleton resources. ``stop`` is idempotent.
 
 ``Application.run()`` combines build, start, supervision, and shutdown for a
 standalone host. An embedded host owns the event loop and uses
@@ -161,6 +162,16 @@ containing the cleanup failure and an ``ApplicationCancellationError``. This kee
 failures within the normal ``Exception`` hierarchy while preserving the reason
 the lifecycle operation did not complete normally.
 
+Shutdown timeout
+----------------
+
+The shutdown deadline bounds the initial ``stop()`` call. When it expires,
+Aeterna reports ``ShutdownTimeoutError`` and leaves one cleanup operation
+running in its original order. It does not close the provider beside a still
+running hook or hosted task. An embedded host that needs the eventual result can
+await ``application.wait_for_cleanup()``. A later ``stop()`` also observes that
+same operation.
+
 Logging
 -------
 
@@ -175,10 +186,11 @@ nothing until the application configures logging:
 
 * ``DEBUG`` — each lifecycle state transition.
 * ``INFO`` — hook and hosted-service start and stop, with elapsed durations.
-* ``WARNING`` — the hosted services still running when the shutdown deadline
-  expired.
+* ``WARNING`` — a structured cleanup-timeout event with a stable component
+  identifier.
 * ``ERROR`` — hook, service, provider-close, and detached cleanup failures,
-  using a safe summary that omits exception text by default.
+  using safe ``event``, ``component``, ``phase``, and ``outcome`` fields that
+  omit exception text by default.
 
 The warning and ``ShutdownTimeoutError`` both name the services that failed to
 stop before the deadline.

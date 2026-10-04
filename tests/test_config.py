@@ -158,19 +158,20 @@ async def test_binding_failure_does_not_expose_secret(target: type[object]) -> N
     assert caught.value.__cause__ is None
 
 
+config_keys = st.text(alphabet=st.characters(blacklist_characters=":"), min_size=1, max_size=8)
+
 config_values = st.recursive(
     st.none() | st.booleans() | st.integers() | st.text(max_size=10),
     lambda children: (
-        st.lists(children, max_size=4)
-        | st.dictionaries(st.text(min_size=1, max_size=8), children, max_size=4)
+        st.lists(children, max_size=4) | st.dictionaries(config_keys, children, max_size=4)
     ),
     max_leaves=12,
 )
 
 
 @given(
-    st.dictionaries(st.text(min_size=1, max_size=8), config_values, max_size=5),
-    st.dictionaries(st.text(min_size=1, max_size=8), config_values, max_size=5),
+    st.dictionaries(config_keys, config_values, max_size=5),
+    st.dictionaries(config_keys, config_values, max_size=5),
 )
 def test_merge_is_idempotent_for_repeated_overlay(
     base: dict[str, object], overlay: dict[str, object]
@@ -628,3 +629,12 @@ def test_configuration_limits_and_direct_snapshots_validate_all_leaf_types() -> 
     assert configuration.require("payload") == b"safe"
     with pytest.raises(MergeError, match="unsupported value type"):
         Configuration({"value": object()})
+
+
+@pytest.mark.asyncio
+async def test_configuration_rejects_path_delimiter_in_keys_at_every_depth() -> None:
+    with pytest.raises(MergeError, match="without ':'"):
+        await ConfigurationBuilder().add_mapping({"a:b": "value"}).build()
+
+    with pytest.raises(MergeError, match="without ':'"):
+        await ConfigurationBuilder().add_mapping({"section": {"a:b": "value"}}).build()

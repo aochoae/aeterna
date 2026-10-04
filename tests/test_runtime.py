@@ -8,7 +8,13 @@ import logging
 
 import pytest
 from aeterna.config import Configuration, MappingProvider
-from aeterna.di import ServiceCollection, ServiceLifetime
+from aeterna.di import (
+    CaptiveDependencyError,
+    CircularDependencyError,
+    MissingRegistrationError,
+    ServiceCollection,
+    ServiceLifetime,
+)
 from aeterna.runtime import (
     ApplicationBuilder,
     ApplicationCancellationError,
@@ -500,16 +506,21 @@ async def test_lifecycle_logging_names_hooks_and_services(
     with caplog.at_level(logging.DEBUG, logger="aeterna.runtime"):
         await application.run(lambda _: None)
 
+    lifecycle_records = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "aeterna.runtime.lifecycle"
+    ]
     assert any(
-        "Started hosted service" in r.getMessage() and "Worker" in r.getMessage()
-        for r in caplog.records
+        record.phase == "start" and record.outcome == "completed" and "Worker" in record.component
+        for record in lifecycle_records
     )
     assert any(
-        "Stopped hosted service" in r.getMessage() and "Worker" in r.getMessage()
-        for r in caplog.records
+        record.phase == "stop" and record.outcome == "completed" and "Worker" in record.component
+        for record in lifecycle_records
     )
-    assert any("on_start" in record.getMessage() for record in caplog.records)
-    assert any("on_stop" in record.getMessage() for record in caplog.records)
+    assert any("on_start" in record.component for record in lifecycle_records)
+    assert any("on_stop" in record.component for record in lifecycle_records)
     assert "running -> stopping" in caplog.text
 
 
@@ -888,7 +899,12 @@ async def test_detached_cleanup_failure_is_reported_without_exception_details(
         await asyncio.sleep(0)
 
     assert task.done()
-    assert "Detached runtime cleanup failed after its shutdown deadline" in caplog.messages
+    record = next(
+        record for record in caplog.records if record.event == "aeterna.runtime.cleanup.detached"
+    )
+    assert record.component == "aeterna.runtime.Application"
+    assert record.phase == "shutdown"
+    assert record.outcome == "failed"
     assert secret not in caplog.text
 
 
@@ -913,5 +929,98 @@ async def test_detached_task_exception_is_reported_without_exception_details(
         await asyncio.sleep(0)
 
     assert task.done()
-    assert "Detached runtime task failed after its shutdown deadline" in caplog.messages
+    record = next(
+        record for record in caplog.records if record.event == "aeterna.runtime.cleanup.detached"
+    )
+    assert record.component == "aeterna.runtime.Application"
+    assert record.phase == "shutdown"
+    assert record.outcome == "failed"
     assert secret not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_shutdown_timeout_keeps_cleanup_ordered_and_observable() -> None:
+    release = asyncio.Event()
+    events: list[str] = []
+
+    class Resource:
+        async def aclose(self) -> None:
+            events.append("provider")
+
+    async def stop_hook(_: ApplicationContext) -> None:
+        events.append("hook-start")
+        await release.wait()
+        events.append("hook-finish")
+
+    def configure(services: ServiceCollection, _: Configuration) -> None:
+        services.add_factory(
+            Resource,
+            lambda _: Resource(),
+            lifetime=ServiceLifetime.SINGLETON,
+            owns_instance=True,
+        )
+
+    application = await (
+        ApplicationBuilder()
+        .use_shutdown_timeout(0.01)
+        .configure_services(configure)
+        .add_lifecycle_hook(lambda _: None, stop_hook)
+        .build()
+    )
+    await application.start()
+    await application.context.services.get(Resource)
+
+    with pytest.raises(ExceptionGroup) as caught:
+        await application.stop()
+    assert caught.value.subgroup(ShutdownTimeoutError) is not None
+    assert events == ["hook-start"]
+
+    release.set()
+    await application.wait_for_cleanup()
+    assert events == ["hook-start", "hook-finish", "provider"]
+
+
+@pytest.mark.asyncio
+async def test_application_build_validates_declared_factory_graphs() -> None:
+    class Missing:
+        pass
+
+    class Service:
+        pass
+
+    def configure_missing(services: ServiceCollection, _: Configuration) -> None:
+        services.add_factory(Service, lambda _: Service(), dependencies=(Missing,))
+
+    with pytest.raises(MissingRegistrationError):
+        await ApplicationBuilder().configure_services(configure_missing).build()
+
+    class First:
+        pass
+
+    class Second:
+        pass
+
+    def configure_cycle(services: ServiceCollection, _: Configuration) -> None:
+        services.add_factory(First, lambda _: First(), dependencies=(Second,))
+        services.add_factory(Second, lambda _: Second(), dependencies=(First,))
+
+    with pytest.raises(CircularDependencyError):
+        await ApplicationBuilder().configure_services(configure_cycle).build()
+
+    class Scoped:
+        pass
+
+    class Root:
+        pass
+
+    def configure_captive(services: ServiceCollection, _: Configuration) -> None:
+        services.add_type(Scoped, lifetime=ServiceLifetime.SCOPED)
+        services.add_factory(
+            Root,
+            lambda _: Root(),
+            lifetime=ServiceLifetime.SINGLETON,
+            dependencies=(Scoped,),
+        )
+
+    with pytest.raises(CaptiveDependencyError):
+        await ApplicationBuilder().configure_services(configure_captive).build()

@@ -689,8 +689,8 @@ def _merge(
     budget.visit(depth)
     result = dict(base)
     for raw_key, value in overlay.items():
-        if not isinstance(raw_key, str) or not raw_key:
-            raise MergeError("Configuration keys must be non-empty strings")
+        if not isinstance(raw_key, str) or not raw_key or ":" in raw_key:
+            raise MergeError("Configuration keys must be non-empty strings without ':'")
         key_path = _join(path, raw_key)
         existing = result.get(raw_key, _MISSING)
         if isinstance(existing, Mapping) and isinstance(value, Mapping):
@@ -746,8 +746,8 @@ def _valid_key(key: object, path: str) -> str:
     :return: The resulting string.
     :rtype: str
     """
-    if not isinstance(key, str) or not key:
-        raise MergeError(f"Configuration keys below {path!r} must be non-empty strings")
+    if not isinstance(key, str) or not key or ":" in key:
+        raise MergeError(f"Configuration keys below {path!r} must be non-empty strings without ':'")
     return key
 
 

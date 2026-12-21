@@ -1,26 +1,20 @@
 # Aeterna Config YAML guidelines
 
-## Purpose and structure
+## Package-specific rules
 
-`aeterna-config-yaml` is the optional PyYAML adapter for `aeterna-config`. The public
 `YamlProvider` and its parser safeguards live in `src/aeterna/config_yaml/__init__.py`.
 
-## Contracts
+- Keep the duplicate-key loader based on `yaml.SafeLoader`. Read at most `max_bytes + 1`
+  bytes, and enforce document, alias, depth, and parsed-node limits before constructing
+  the configuration tree.
+- Require positive integer `max_bytes` and `max_aliases` (not booleans); retain immutable
+  `ConfigurationLimits` integration, default UTF-8 encoding, and `yaml:<path>` names.
+- Use configuration package errors rather than adapter-specific public exceptions.
+  Preserve the builder's sanitized parser/I/O error boundary; never expose file content.
 
-- This package may import only `aeterna.config`; keep PyYAML isolated here and do not introduce
-  imports from DI or runtime.
-- `YamlProvider` implements the configuration-provider protocol. Read and parse files with
-  `asyncio.to_thread` so async callers do not perform blocking I/O.
-- Accept one mapping document or an empty document only. Reject multiple documents, sequence or
-  scalar roots, duplicate keys, invalid limits, excessive byte size, aliases, nesting, and nodes.
-- Preserve the configuration error boundary: invalid document shape may raise `MergeError`; I/O
-  and parser failures must be safe for `ConfigurationBuilder` to expose as sanitized
-  `ProviderError` values. Do not reveal file content in errors.
-- Retain the default UTF-8 encoding, provider naming convention (`yaml:<path>`), and immutable
-  `ConfigurationLimits` integration unless intentionally changing the public contract.
+## Documentation and focused verification
 
-## Change and validation
+References (repository root): `docs/configuration.rst` (YAML files and configuration limits),
+`docs/api/yaml.rst`, and this package's `README.md`.
 
-Keep PyYAML as the only adapter-specific dependency and export only intentional public symbols.
-Update the YAML README and configuration docs for public behavior changes. Add focused cases to
-`tests/test_yaml.py`, then run `uv run pytest tests/test_yaml.py` from the repository root.
+Run `uv run pytest tests/test_yaml.py` from the repository root.

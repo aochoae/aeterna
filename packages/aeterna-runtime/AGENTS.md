@@ -1,31 +1,22 @@
 # Aeterna Runtime guidelines
 
-## Purpose and structure
+## Package-specific rules
 
-`aeterna-runtime` composes configuration and DI into an application lifecycle. Public symbols are
-exported from `src/aeterna/runtime/__init__.py`; lifecycle composition is in `application.py`,
-standalone hosting in `hosting.py`, and public errors in `errors.py`.
+In `src/aeterna/runtime/`, `application.py` owns async lifecycle and supervision,
+`hosting.py` owns the synchronous entry point, and `errors.py` defines public runtime
+errors. `__init__.py` exports the API.
 
-## Contracts
+- Keep the async `Application.run()` distinct from the module-level `run()` that owns the loop.
+- A concurrent stop during startup must prevent transition to `RUNNING` with a closed
+  provider. Hosted-service failure must cancel an active async main callback.
+- Preserve ordered cleanup after a timeout; never close the provider concurrently with
+  unfinished hosted tasks or component cleanup.
+- Omit callback exception text from normal logs; raw tracebacks require explicit opt-in
+  through `ApplicationBuilder.use_diagnostic_tracebacks(True)` for trusted diagnostics.
 
-- Import only `aeterna.config` and `aeterna.di`. Keep web frameworks, schedulers, and other
-  integrations in application code or separate adapters.
-- `ApplicationBuilder.build()` loads configuration, runs service configurators, registers
-  `Configuration` and `CancellationToken`, validates DI, and produces an immutable application.
-- Preserve runtime-owned state transitions: `CREATED` → `STARTING` → `RUNNING` → `STOPPING` →
-  `STOPPED`, with failures entering `FAILED`. Application code may observe but not mutate state.
-- Start hooks and hosted services in registration order; stop services and hooks in reverse order.
-  Supervise hosted `run()` tasks: unexpected return or failure is an error.
-- Shutdown must request cooperative cancellation, honor one configured deadline across all cleanup,
-  close the provider, preserve cleanup failures, and finish graceful cleanup before reporting
-  caller cancellation. `stop()` remains idempotent.
-- `run()` owns `asyncio.run` and supported signal handling. Embedded hosts own their loop and
-  signals and use `build()`, `start()`, `wait()`, and `stop()`. Keep library logging quiet by
-  default through the `aeterna.runtime` logger and avoid secrets in normal logs.
+## Documentation and focused verification
 
-## Change and validation
+References (repository root): `docs/lifecycle.rst`, `docs/hosting.rst`, `docs/embedding.rst`,
+`docs/api/runtime.rst`, and `docs/api/errors.rst` for public errors.
 
-Export intentional public additions from `aeterna.runtime`; update lifecycle or hosting docs when
-behavior changes. Add focused lifecycle coverage in `tests/test_runtime.py` and standalone-host
-coverage in `tests/test_hosting.py`. Run
-`uv run pytest tests/test_runtime.py tests/test_hosting.py` from the repository root.
+Run `uv run pytest tests/test_runtime.py tests/test_hosting.py` from the repository root.

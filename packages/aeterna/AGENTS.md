@@ -1,24 +1,14 @@
 # Aeterna meta-package guidelines
 
-## Purpose and structure
+## Package-specific rules
 
-`aeterna` is a metadata-only convenience distribution. It installs all four component
-packages but contributes no Python modules to the shared `aeterna` namespace; only
-`src/aeterna/py.typed` belongs here.
-
-## Change rules
-
-- Do not add runtime implementation, imports, or public APIs to this package. Put
-  behavior in the appropriate component package instead.
-- Keep the four component dependencies exact in scope and compatible with the shared
-  major-version range. The meta-package must depend on config, config-yaml, DI, and runtime.
-- Keep this package's version synchronized with the root project and every workspace member.
-- When dependency metadata changes, update `uv.lock` and preserve Hatchling packaging and
-  the `py.typed` marker.
+- `src/aeterna/py.typed` is the only file this distribution contributes to the namespace.
+  Put any implementation or public API in the appropriate component instead.
+- Keep the four component dependencies in `pyproject.toml` within the shared compatible
+  major-version range; do not introduce additional direct dependencies.
 - Keep `README.md` limited to installation and navigation to component public APIs.
 
-## Validation
+## Focused verification
 
-From the repository root, run `uv run pytest tests/test_architecture.py` for metadata and
-package-boundary coverage. Build the package when changing its manifest:
-`uv run python -m build --sdist --wheel packages/aeterna`.
+From the repository root, run `uv run pytest tests/test_architecture.py`.
+When changing the manifest, run `uv run python -m build --sdist --wheel packages/aeterna`.

@@ -1,29 +1,19 @@
 # Aeterna Config guidelines
 
-## Purpose and structure
+## Package-specific rules
 
-`aeterna-config` is the standard-library-only foundation for asynchronous layered
-configuration. Its implementation is in `src/aeterna/config/`: keep public exports in
-`__init__.py`, configuration behavior in `core.py`, and error types in `errors.py`.
+In `src/aeterna/config/`, `core.py` owns providers, merging, snapshots, and binding;
+`errors.py` defines public configuration errors; `__init__.py` exports the API.
 
-## Contracts
+- Apply `ConfigurationLimits` during provider merging and direct snapshot construction.
+  Reject unsupported value types instead of retaining mutable application objects.
+- Require non-empty string mapping keys without `:`. An empty read path refers to the
+  current view. Preserve fully qualified paths in diagnostics and section provenance;
+  keep rejected values and raw conversion errors out of error messages.
 
-- Do not import any other Aeterna package or add a runtime dependency.
-- Providers have a stable `name` and async `load()` method; builders load them in registration
-  order. Later mappings recursively overlay earlier mappings, while scalars, lists, tuples,
-  and `None` replace values.
-- Snapshots, section views, and `as_mapping()` must remain immutable. Preserve
-  colon-delimited paths and provider provenance.
-- Keep environment parsing explicit: `__` nesting by default, prefix and case controls, and
-  errors for empty segments or normalized-key collisions. Values remain strings until binding.
-- Binding is deliberately strict. Support only the documented annotated targets, reject unknown
-  dataclass fields and unsupported annotations, and retain precise paths without exposing values.
-- Validate untrusted configuration depth and node limits. Public provider and binding failures
-  must be sanitized: never leak secrets or raw conversion exceptions.
+## Documentation and focused verification
 
-## Change and validation
+References (repository root): `docs/configuration.rst`, `docs/api/configuration.rst`,
+and `docs/api/errors.rst` for public errors.
 
-Export intentional public additions from `aeterna.config`. Update the configuration guide and
-API docs when behavior changes. Add focused coverage in `tests/test_config.py`, especially for
-precedence, immutability, provenance, environment parsing, limits, strict binding, and
-secret-safe errors. Run `uv run pytest tests/test_config.py` from the repository root.
+Run `uv run pytest tests/test_config.py` from the repository root.

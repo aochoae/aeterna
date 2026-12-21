@@ -140,7 +140,7 @@ class EnvironmentProvider:
 class ConfigurationBuilder:
     """Collect providers and build an immutable configuration snapshot."""
 
-    def __init__(self, *, limits: ConfigurationLimits | None = None) -> None:
+    def __init__(self, *, limits: ConfigurationLimits | None = None):
         """Create an empty provider pipeline."""
         self._providers: list[ConfigurationProvider] = []
         self._limits = limits or ConfigurationLimits()

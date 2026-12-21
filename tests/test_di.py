@@ -26,7 +26,7 @@ class Clock:
 
 
 class Handler:
-    def __init__(self, clock: Clock) -> None:
+    def __init__(self, clock: Clock):
         self.clock = clock
 
 
@@ -122,7 +122,7 @@ async def test_owned_resources_close_in_reverse_order() -> None:
     events: list[str] = []
 
     class Resource:
-        def __init__(self, name: str) -> None:
+        def __init__(self, name: str):
             self.name = name
 
         async def aclose(self) -> None:
@@ -406,7 +406,7 @@ async def test_get_unregistered_service_raises_at_resolution_time() -> None:
 def test_constructor_with_parameter_default_and_no_annotation_is_skipped() -> None:
     class WithDefault:
         # y has a default but no annotation.
-        def __init__(self, clock: Clock, y=42) -> None:  # noqa: ANN001
+        def __init__(self, clock: Clock, y=42):
             pass
 
     services = ServiceCollection()
@@ -417,7 +417,7 @@ def test_constructor_with_parameter_default_and_no_annotation_is_skipped() -> No
 
 def test_unannotated_required_parameter_raises_registration_error() -> None:
     class MissingAnnotation:
-        def __init__(self, x) -> None:  # type: ignore[no-untyped-def]  # noqa: ANN001
+        def __init__(self, x):  # type: ignore[no-untyped-def]
             pass
 
     services = ServiceCollection()
@@ -428,7 +428,7 @@ def test_unannotated_required_parameter_raises_registration_error() -> None:
 
 def test_unsupported_generic_annotation_raises_registration_error() -> None:
     class GenericParam:
-        def __init__(self, items: list[int]) -> None:
+        def __init__(self, items: list[int]):
             pass
 
     services = ServiceCollection()
@@ -439,7 +439,7 @@ def test_unsupported_generic_annotation_raises_registration_error() -> None:
 
 def test_uninspectable_constructor_raises_registration_error() -> None:
     class ForwardRefClass:
-        def __init__(self, x: NonExistentType) -> None:  # type: ignore[name-defined]  # noqa: F821
+        def __init__(self, x: NonExistentType):  # type: ignore[name-defined]
             pass
 
     services = ServiceCollection()

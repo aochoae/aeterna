@@ -112,7 +112,7 @@ class _ResolutionContext:
 class ServiceCollection:
     """Mutable registration builder that produces an immutable provider."""
 
-    def __init__(self) -> None:
+    def __init__(self):
         """Create an empty registration collection."""
         self._descriptors: list[ServiceDescriptor] = []
         self._built = False
@@ -285,7 +285,7 @@ class ServiceCollection:
 
 
 class _ResolverBase:
-    def __init__(self, root: ServiceProvider, scope: ServiceScope | None) -> None:
+    def __init__(self, root: ServiceProvider, scope: ServiceScope | None):
         """Initialize a resolver associated with a provider and optional scope.
 
         :param root: Root provider that owns registrations and singleton services.
@@ -330,7 +330,7 @@ class _ResolverBase:
 class ServiceProvider(_ResolverBase):
     """Immutable root provider and singleton ownership boundary."""
 
-    def __init__(self, descriptors: dict[type[object], ServiceDescriptor]) -> None:
+    def __init__(self, descriptors: dict[type[object], ServiceDescriptor]):
         """Create a provider from validated service descriptors.
 
         :param descriptors: Mapping of registration keys to immutable descriptors.
@@ -668,7 +668,7 @@ class ServiceProvider(_ResolverBase):
 class ServiceScope(_ResolverBase):
     """Explicit scoped-service and resource ownership boundary."""
 
-    def __init__(self, root: ServiceProvider) -> None:
+    def __init__(self, root: ServiceProvider):
         """Create a scope owned by a root provider.
 
         :param root: Provider that supplies registrations and singleton services.
@@ -872,7 +872,7 @@ class ServiceScope(_ResolverBase):
 class _ContextResolver(_ResolverBase):
     def __init__(
         self, root: ServiceProvider, scope: ServiceScope | None, context: _ResolutionContext
-    ) -> None:
+    ):
         """Create a resolver that preserves an in-progress dependency path.
 
         :param root: Root provider that owns the registrations.

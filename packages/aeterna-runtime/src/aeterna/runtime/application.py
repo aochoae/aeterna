@@ -50,7 +50,7 @@ class ApplicationState(Enum):
 class CancellationToken:
     """Cooperative cancellation signal scoped to one application."""
 
-    def __init__(self) -> None:
+    def __init__(self):
         """Create an uncanceled application-scoped signal."""
         self._event = asyncio.Event()
 
@@ -124,7 +124,7 @@ class LifecycleHook:
 
 
 class _StateTracker:
-    def __init__(self) -> None:
+    def __init__(self):
         """Create a tracker initialized to the created lifecycle state."""
         self.value = ApplicationState.CREATED
 
@@ -177,7 +177,7 @@ class ApplicationContext:
 class ApplicationBuilder:
     """Composes configuration, services, hooks, and hosted services."""
 
-    def __init__(self) -> None:
+    def __init__(self):
         """Create an application builder with empty configuration and services."""
         self.configuration = ConfigurationBuilder()
         self.services = ServiceCollection()
@@ -303,7 +303,7 @@ class Application:
         hosted_keys: Sequence[type[object]],
         shutdown_timeout: float,
         diagnostic_tracebacks: bool,
-    ) -> None:
+    ):
         """Create a built application with its immutable composition state.
 
         :param context: Shared services, configuration, cancellation, and lifecycle state.

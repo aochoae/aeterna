@@ -133,3 +133,4 @@ cython_debug/
 .ruff_cache/
 .uv-cache/
 .sonar/
+test-matrix*.md

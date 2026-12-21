@@ -235,19 +235,19 @@ class Configuration:
         self._sources = MappingProxyType(dict(sources or {}))
         self._path = path
 
-    def get(self, path: str, default: object = _MISSING) -> object:
+    def get(self, path: str, default: object = None) -> object:
         """Return a value by colon-delimited path, or ``default`` if absent.
 
         :param path: Colon-delimited path relative to this configuration view.
-        :param default: Value to return when the path is absent; omitting it raises an error.
+        :param default: Value to return when the path is absent; defaults to ``None``.
         :return: The resulting value.
         :rtype: object
+        :raises MissingValueError: If the path contains an empty segment.
         """
+        parts = _split_path(path)
         try:
-            return self._lookup(path)
+            return self._lookup_parts(parts)
         except MissingValueError:
-            if default is _MISSING:
-                raise
             return default
 
     def require(self, path: str) -> object:
@@ -333,11 +333,13 @@ class Configuration:
         :return: The resulting value.
         :rtype: object
         """
-        if not path:
-            return self._values
+        return self._lookup_parts(_split_path(path))
+
+    def _lookup_parts(self, parts: list[str]) -> object:
+        """Traverse validated path segments relative to this view."""
         current: object = self._values
         traversed: list[str] = []
-        for part in _split_path(path):
+        for part in parts:
             traversed.append(part)
             if not isinstance(current, Mapping) or part not in current:
                 raise MissingValueError(self._qualify(":".join(traversed)))
@@ -620,10 +622,12 @@ class ConfigurationBinder:
 def _split_path(path: str) -> list[str]:
     """Split and validate a colon-delimited path.
 
-    :param path: Path whose non-empty segments should be returned.
+    :param path: Path whose non-empty segments should be returned, or an empty path for the root.
     :return: The path segments.
     :rtype: list[str]
     """
+    if not path:
+        return []
     parts = path.split(":")
     if any(not part for part in parts):
         raise MissingValueError(path)

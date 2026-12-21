@@ -127,8 +127,22 @@ Reading and binding
 
 Use colon-delimited paths with ``get``, ``require``, and ``contains``. ``:`` is
 reserved as a path separator, so provider mapping keys must not contain it.
-This keeps every stored key addressable and provenance paths unambiguous. Use
-``section`` to create a view rooted at a mapping, and ``source`` to inspect
+This keeps every stored key addressable and provenance paths unambiguous.
+
+* ``get(path, default=None)`` returns the value if present, or the default if
+  the path is absent or traversal encounters a scalar before reaching the
+  requested value. An explicitly stored ``None`` is returned unchanged, even
+  when a different default is supplied. Malformed paths raise ``MissingValueError``.
+* ``require(path)`` returns the value if present, or raises ``MissingValueError``
+  when the path is absent or malformed. An explicitly stored ``None`` is valid.
+* ``contains(path)`` returns whether the path exists, including values of
+  ``None``. It returns ``False`` for absent or malformed paths.
+
+Use ``require`` rather than ``get`` for mandatory configuration values. These
+accessor semantics also apply to section views, and an empty path refers to the
+current view's root mapping.
+
+Use ``section`` to create a view rooted at a mapping, and ``source`` to inspect
 provenance. ``source`` returns ``None`` when the requested path does not
 exist. ``as_mapping`` returns an immutable mapping; lists and tuples are
 frozen as tuples, sets as ``frozenset``, and ``bytearray`` values as ``bytes``.

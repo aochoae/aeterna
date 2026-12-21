@@ -419,11 +419,46 @@ async def test_get_with_default_returns_default_when_path_is_missing() -> None:
     assert config.get("missing", "fallback") == "fallback"
 
 
-@pytest.mark.asyncio
-async def test_get_without_default_raises_when_path_is_missing() -> None:
-    config = await ConfigurationBuilder().add_mapping({}).build()
+@pytest.fixture(params=["root", "section"])
+def configuration_view(request: pytest.FixtureRequest) -> Configuration:
+    values = {"value": None, "scalar": 42}
+    if request.param == "section":
+        return Configuration({"nested": values}).section("nested")
+    return Configuration(values)
+
+
+def test_get_without_default_returns_none_when_path_is_missing(
+    configuration_view: Configuration,
+) -> None:
+    assert configuration_view.get("missing") is None
+    assert configuration_view.get("missing", "fallback") == "fallback"
+    assert not configuration_view.contains("missing")
     with pytest.raises(MissingValueError):
-        config.get("missing")
+        configuration_view.require("missing")
+
+
+def test_get_preserves_explicit_none(configuration_view: Configuration) -> None:
+    assert configuration_view.get("value") is None
+    assert configuration_view.get("value", "fallback") is None
+    assert configuration_view.contains("value")
+    assert configuration_view.require("value") is None
+
+
+@pytest.mark.parametrize("path", [":scalar", "scalar:", "scalar::value"])
+def test_get_malformed_path_raises(configuration_view: Configuration, path: str) -> None:
+    with pytest.raises(MissingValueError):
+        configuration_view.get(path)
+    with pytest.raises(MissingValueError):
+        configuration_view.get(path, "fallback")
+
+
+def test_get_returns_default_when_traversing_scalar(configuration_view: Configuration) -> None:
+    assert configuration_view.get("scalar:child") is None
+    assert configuration_view.get("scalar:child", "fallback") == "fallback"
+
+
+def test_get_empty_path_returns_full_mapping(configuration_view: Configuration) -> None:
+    assert configuration_view.get("") is configuration_view.as_mapping()
 
 
 @pytest.mark.asyncio
@@ -493,31 +528,17 @@ async def test_lookup_path_with_empty_segment_raises_missing_value_error() -> No
 
 
 @pytest.mark.asyncio
-async def test_merge_with_empty_string_key_raises() -> None:
-    class EmptyKeyProvider:
-        name = "empty"
-
-        async def load(self) -> dict[str, object]:
-            return {"": "value"}
-
-    builder = ConfigurationBuilder().add(EmptyKeyProvider())
-
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param({"": "value"}, id="empty-key-at-root"),
+        pytest.param({"parent": {"": "value"}}, id="empty-key-nested"),
+    ],
+)
+async def test_merge_with_empty_string_key_raises(values: dict[str, object]) -> None:
+    builder = ConfigurationBuilder().add_mapping(values)
     with pytest.raises(MergeError):
-        await builder.build()  # type: ignore[arg-type]
-
-
-@pytest.mark.asyncio
-async def test_merge_with_nested_empty_string_key_raises() -> None:
-    class NestedEmptyKeyProvider:
-        name = "nested"
-
-        async def load(self) -> dict[str, object]:
-            return {"parent": {"": "value"}}
-
-    builder = ConfigurationBuilder().add(NestedEmptyKeyProvider())
-
-    with pytest.raises(MergeError):
-        await builder.build()  # type: ignore[arg-type]
+        await builder.build()
 
 
 @pytest.mark.asyncio
@@ -568,20 +589,31 @@ async def test_snapshot_freezes_supported_mutable_leaves_and_rejects_unknown_obj
 
 
 @pytest.mark.asyncio
-async def test_configuration_limits_bound_depth_and_node_count() -> None:
-    with pytest.raises(MergeError, match="maximum nesting depth"):
-        await (
-            ConfigurationBuilder(limits=ConfigurationLimits(max_depth=1))
-            .add_mapping({"one": {"two": 2}})
-            .build()
-        )
-
-    with pytest.raises(MergeError, match="maximum expanded node count"):
-        await (
-            ConfigurationBuilder(limits=ConfigurationLimits(max_nodes=2))
-            .add_mapping({"one": 1, "two": 2})
-            .build()
-        )
+@pytest.mark.parametrize(
+    ("limits", "values", "message"),
+    [
+        pytest.param(
+            ConfigurationLimits(max_depth=1),
+            {"one": {"two": 2}},
+            "maximum nesting depth",
+            id="depth-limit",
+        ),
+        pytest.param(
+            ConfigurationLimits(max_nodes=2),
+            {"one": 1, "two": 2},
+            "maximum expanded node count",
+            id="node-limit",
+        ),
+    ],
+)
+async def test_configuration_limits_bound_depth_and_node_count(
+    limits: ConfigurationLimits,
+    values: dict[str, object],
+    message: str,
+) -> None:
+    builder = ConfigurationBuilder(limits=limits).add_mapping(values)
+    with pytest.raises(MergeError, match=message):
+        await builder.build()
 
 
 @pytest.mark.asyncio
@@ -610,11 +642,10 @@ async def test_heterogeneous_tuple_and_stale_provenance_are_rejected() -> None:
         .add_mapping({"value": 2}, name="second")
         .build()
     )
+    assert config.source("value:old") is None
 
     with pytest.raises(BindingError, match="heterogeneous tuple"):
         ConfigurationBinder().bind(["1", "two"], tuple[int, str])
-    assert config.source("value:old") is None
-
 
 def test_configuration_limits_and_direct_snapshots_validate_all_leaf_types() -> None:
     for limits in (
@@ -632,9 +663,16 @@ def test_configuration_limits_and_direct_snapshots_validate_all_leaf_types() -> 
 
 
 @pytest.mark.asyncio
-async def test_configuration_rejects_path_delimiter_in_keys_at_every_depth() -> None:
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param({"a:b": "value"}, id="delimiter-at-root"),
+        pytest.param({"section": {"a:b": "value"}}, id="delimiter-nested"),
+    ],
+)
+async def test_configuration_rejects_path_delimiter_in_keys_at_every_depth(
+    values: dict[str, object],
+) -> None:
+    builder = ConfigurationBuilder().add_mapping(values)
     with pytest.raises(MergeError, match="without ':'"):
-        await ConfigurationBuilder().add_mapping({"a:b": "value"}).build()
-
-    with pytest.raises(MergeError, match="without ':'"):
-        await ConfigurationBuilder().add_mapping({"section": {"a:b": "value"}}).build()
+        await builder.build()

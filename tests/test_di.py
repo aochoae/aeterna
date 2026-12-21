@@ -439,11 +439,12 @@ def test_unsupported_generic_annotation_raises_registration_error() -> None:
 
 def test_uninspectable_constructor_raises_registration_error() -> None:
     class ForwardRefClass:
-        def __init__(self, x: NonExistentType):  # type: ignore[name-defined]
+        def __init__(self, x: object):  # type: ignore[name-defined]
             pass
 
-    services = ServiceCollection()
+    ForwardRefClass.__init__.__annotations__["x"] = "NonExistentType"
 
+    services = ServiceCollection()
     with pytest.raises(RegistrationError):
         services.add_type(ForwardRefClass)
 
